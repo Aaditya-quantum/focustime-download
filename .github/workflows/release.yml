@@ -22,12 +22,13 @@ jobs:
         run: python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
       - name: Create the Windows app icon
         run: python make_icon.py
-      # Runtime Python modules and native libraries are enough for inference; torch headers/data are build-only.
+      # Bundle TorchVision's native ops (including NMS); Ultralytics needs them for detections.
       - name: Package FocusTime
         run: >-
           python -m PyInstaller --noconfirm --clean --windowed --onedir
           --name FocusTime --icon FocusTime.ico --collect-all ultralytics
           --collect-submodules torch --collect-binaries torch
+          --collect-all torchvision
           --collect-all cv2 --hidden-import pygrabber.dshow_graph
           --add-data "yolo11n.pt;." --add-data "FocusTime.ico;."
           presence_stopwatch.py
