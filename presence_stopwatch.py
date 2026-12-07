@@ -1,0 +1,651 @@
+# FocusTime: camera me person dikhe tabhi active time count hota hai.
+# Neeche # comments batate hain ki important code kya karta hai aur kyun.
+import csv
+import json
+import os
+import time
+import tkinter as tk
+import threading
+from datetime import date, datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+import winsound
+
+import cv2
+from PIL import Image, ImageTk
+from ultralytics import YOLO
+
+try:
+    # PyGrabber Windows DirectShow se cameras ke asli naam dhoondhta hai.
+    from pygrabber.dshow_graph import FilterGraph
+except ImportError:
+    FilterGraph = None
+
+
+class PresenceStopwatch:
+    def __init__(self, root):
+        # Main window aur colors ko yahan set karte hain, taaki poore interface ka look consistent rahe.
+        self.root = root
+        root.title("FocusTime | Presence Stopwatch")
+        root.geometry("1160x820")
+        root.minsize(900, 700)
+        root.configure(bg="#080d1a")
+        self.bg = "#080d1a"
+        self.card = "#111a2d"
+        self.muted = "#91a0b8"
+        self.accent = "#53f0d0"
+        self.blue = "#4287ff"
+        self.orange = "#ff9d42"
+        # Camera/model pehli baar Start dabane par load honge; app khulte hi system slow nahi hoga.
+        self.model = None
+        self.camera = None
+        # Ye state batati hai ki camera chal raha hai aur person abhi view me hai ya nahi.
+        self.running = False
+        self.present = False
+        self.last_seen = 0.0
+        self.elapsed = 0.0
+        self.segment_start = None
+        self.image_ref = None
+        # Background camera thread aur UI timer same values use karte hain; Lock unhe safely share karata hai.
+        self.state_lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.camera_thread = None
+        self.latest_frame = None
+        self.frame_count = 0
+        self.manual_paused = False
+        self.goal_hours = 2.0
+        self.absence_seconds = 2.0
+        self.break_minutes = 60
+        self.beep_enabled = True
+        self.break_notified = False
+        self.last_beep_hour = 0
+        self.continuous_elapsed = 0.0
+        self.session_wall_start = None
+        self.all_sessions = []
+        self.day_key = date.today().isoformat()
+        self.last_save = 0.0
+        self.mini_window = None
+        self.camera_sources = []
+        self.data_dir = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "FocusTime"
+        self.data_file = self.data_dir / "focustime_data.json"
+        self.load_state()
+
+        # Header: app ka naam, pehchan aur creator credit.
+        header = tk.Frame(root, bg=self.bg)
+        header.pack(fill="x", padx=32, pady=(22, 14))
+        brand = tk.Frame(header, bg=self.bg)
+        brand.pack(side="left")
+        logo = tk.Canvas(brand, width=48, height=48, bg=self.bg, highlightthickness=0)
+        logo.pack(side="left", padx=(0, 12))
+        logo.create_oval(3, 3, 45, 45, fill="#182b49", outline=self.blue, width=2)
+        logo.create_oval(13, 13, 35, 35, fill=self.accent, outline="")
+        logo.create_oval(20, 20, 28, 28, fill="#10172a", outline="")
+        title_box = tk.Frame(brand, bg=self.bg)
+        title_box.pack(side="left")
+        tk.Label(title_box, text="FOCUSTIME  /  SMART TRACKER", bg=self.bg, fg=self.accent,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        tk.Label(title_box, text="Presence Stopwatch", bg=self.bg, fg="#f5f7ff",
+                 font=("Segoe UI", 23, "bold")).pack(anchor="w", pady=(2, 0))
+        tk.Label(header, text="MADE BY AADITYA SHRIWASH", bg="#152640", fg="#ffd08a",
+                 font=("Segoe UI", 9, "bold"), padx=14, pady=9).pack(side="right", pady=8)
+
+        # Timer card ke peeche dark frame dene se halka 3D/shadow effect milta hai.
+        timer_shadow = tk.Frame(root, bg="#050813")
+        timer_shadow.pack(fill="x", padx=32, pady=(0, 16))
+        timer_card = tk.Frame(timer_shadow, bg=self.card, padx=24, pady=15,
+                              highlightbackground="#283858", highlightthickness=1)
+        timer_card.pack(fill="x", padx=(0, 3), pady=(0, 3))
+        accent_line = tk.Frame(timer_card, bg=self.orange, height=3)
+        accent_line.pack(fill="x", pady=(0, 13))
+        info = tk.Frame(timer_card, bg=self.card)
+        info.pack(fill="x")
+        left_info = tk.Frame(info, bg=self.card)
+        left_info.pack(side="left")
+        tk.Label(left_info, text="TODAY’S ACTIVE TIME", bg=self.card, fg=self.muted,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self.clock = tk.Label(left_info, text="00:00:00", bg=self.card, fg="#f5f7ff",
+                              font=("Segoe UI Semibold", 40))
+        self.clock.pack(anchor="w", pady=(0, 1))
+        self.status = tk.Label(left_info, text="●  CAMERA OFF · TIMER PAUSED", bg=self.card, fg=self.muted,
+                               font=("Segoe UI", 10, "bold"))
+        self.status.pack(anchor="w")
+        right_info = tk.Frame(info, bg="#17233a", padx=16, pady=12,
+                              highlightbackground="#33476c", highlightthickness=1)
+        right_info.pack(side="right", padx=8)
+        tk.Label(right_info, text="PRESENCE TRACKING", bg="#17233a", fg=self.orange,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="e")
+        tk.Label(right_info, text="Camera-based timer", bg="#17233a", fg="#eef3ff",
+                 font=("Segoe UI", 11, "bold")).pack(anchor="e", pady=(5, 0))
+        self.goal_label = tk.Label(right_info, text="Daily goal: 0%", bg="#17233a", fg=self.accent,
+                                   font=("Segoe UI", 9, "bold"))
+        self.goal_label.pack(anchor="e", pady=(10, 2))
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Focus.Horizontal.TProgressbar", troughcolor="#263650",
+                        background=self.accent, bordercolor="#263650", lightcolor=self.accent,
+                        darkcolor=self.accent)
+        self.goal_progress = ttk.Progressbar(right_info, style="Focus.Horizontal.TProgressbar",
+                                             length=190, maximum=100, mode="determinate")
+        self.goal_progress.pack(anchor="e")
+
+        # Camera preview ko alag card me rakhte hain, taaki live feed interface ka main focus rahe.
+        preview_shadow = tk.Frame(root, bg="#050813")
+        preview_shadow.pack(fill="both", expand=True, padx=32, pady=(0, 15))
+        preview_card = tk.Frame(preview_shadow, bg=self.card, padx=11, pady=11,
+                                highlightbackground="#283858", highlightthickness=1)
+        preview_card.pack(fill="both", expand=True, padx=(0, 3), pady=(0, 3))
+        top = tk.Frame(preview_card, bg=self.card)
+        top.pack(fill="x", padx=8, pady=(2, 10))
+        tk.Label(top, text="◉  LIVE CAMERA", bg=self.card, fg="#e8edf7",
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Label(top, text="●  PRIVATE ON-DEVICE PROCESSING", bg=self.card, fg=self.accent,
+                 font=("Segoe UI", 8, "bold")).pack(side="right")
+        preview_shell = tk.Frame(preview_card, bg="#293754", padx=2, pady=2)
+        preview_shell.pack(fill="both", expand=True)
+        self.preview = tk.Label(preview_shell, text="\n\n✦\n\nCamera preview will appear here\n\nPress Start camera when you’re ready",
+                                bg="#090f1e", fg=self.muted, font=("Segoe UI", 13),
+                                justify="center", height=8)
+        self.preview.pack(fill="both", expand=True)
+
+        # Camera selector me asli naam aate hain; agar device listing library na ho toh numeric fallback milta hai.
+        controls = tk.Frame(root, bg=self.bg)
+        controls.pack(fill="x", padx=32, pady=(0, 7))
+        tk.Label(controls, text="CAMERA", bg=self.bg, fg=self.muted,
+                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 7))
+        self.scan_cameras()
+        self.camera_var = tk.StringVar(value=self.camera_sources[0][0])
+        self.camera_menu = tk.OptionMenu(controls, self.camera_var, *[name for name, _ in self.camera_sources])
+        self.camera_menu.config(bg="#19243a", fg="#eef3ff", activebackground="#283958",
+                                activeforeground="#ffffff", relief="flat", bd=0,
+                                highlightthickness=1, highlightbackground="#34496d",
+                                font=("Segoe UI", 9, "bold"), width=25, padx=5, pady=7, cursor="hand2")
+        self.camera_menu["menu"].config(bg="#19243a", fg="#eef3ff", activebackground="#455f8c")
+        self.camera_menu.pack(side="left", padx=(0, 10))
+        self.make_button(controls, "↻", self.scan_cameras, "#202b40", "#eef3ff").pack(side="left", padx=(0, 8))
+        self.make_button(controls, "▶  START", self.start, self.accent, "#07130f").pack(side="left", padx=(0, 7))
+        self.pause_button = self.make_button(controls, "Ⅱ  PAUSE", self.toggle_pause, "#202b40", "#eef3ff")
+        self.pause_button.pack(side="left", padx=7)
+        self.make_button(controls, "■  STOP", self.stop, "#202b40", "#eef3ff").pack(side="left", padx=7)
+        self.make_button(controls, "↻  RESET", self.reset, "#3b2a20", "#ffd08a").pack(side="left", padx=7)
+
+        tools_row = tk.Frame(root, bg=self.bg)
+        tools_row.pack(fill="x", padx=32, pady=(0, 5))
+        self.make_button(tools_row, "▣  MINI TIMER", self.toggle_mini, "#162c48", "#87c7ff").pack(side="left", padx=(0, 8))
+        self.make_button(tools_row, "▤  HISTORY", self.show_history, "#162c48", "#87c7ff").pack(side="left", padx=8)
+        self.make_button(tools_row, "⇩  EXPORT CSV", self.export_csv, "#162c48", "#87c7ff").pack(side="left", padx=8)
+        self.make_button(tools_row, "⚙  SETTINGS", self.open_settings, "#3b2a20", "#ffd08a").pack(side="right")
+        tk.Label(root, text="F6 pause/resume  ·  F7 stop  ·  F8 reset  ·  F9 mini timer  ·  Beep every active hour",
+                 bg=self.bg, fg=self.muted, font=("Segoe UI", 9)).pack(anchor="w", padx=36, pady=(0, 10))
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.bind_all("<F6>", lambda _event: self.toggle_pause())
+        self.root.bind_all("<F7>", lambda _event: self.stop())
+        self.root.bind_all("<F8>", lambda _event: self.reset())
+        self.root.bind_all("<F9>", lambda _event: self.toggle_mini())
+        self.tick_clock()
+
+    def load_state(self):
+        """Pichhle runs ka timer/goal locally restore karta hai, taaki restart par progress na mite."""
+        try:
+            saved = json.loads(self.data_file.read_text(encoding="utf-8"))
+            self.all_sessions = saved.get("sessions", [])
+            self.goal_hours = float(saved.get("goal_hours", self.goal_hours))
+            self.absence_seconds = float(saved.get("absence_seconds", self.absence_seconds))
+            self.break_minutes = int(saved.get("break_minutes", self.break_minutes))
+            self.beep_enabled = bool(saved.get("beep_enabled", self.beep_enabled))
+            if saved.get("day") == self.day_key:
+                self.elapsed = float(saved.get("elapsed", 0.0))
+                self.last_beep_hour = int(saved.get("last_beep_hour", 0))
+                self.continuous_elapsed = float(saved.get("continuous_elapsed", 0.0))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            self.all_sessions = []
+
+    def save_state(self):
+        """Timer aur session history ko AppData me atomic JSON save karta hai."""
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            with self.state_lock:
+                elapsed = self.elapsed
+                continuous = self.continuous_elapsed
+                if self.present and self.segment_start is not None:
+                    elapsed += time.monotonic() - self.segment_start
+                    continuous += time.monotonic() - self.segment_start
+                data = {
+                    "day": self.day_key,
+                    "elapsed": elapsed,
+                    "goal_hours": self.goal_hours,
+                    "absence_seconds": self.absence_seconds,
+                    "break_minutes": self.break_minutes,
+                    "beep_enabled": self.beep_enabled,
+                    "last_beep_hour": self.last_beep_hour,
+                    "continuous_elapsed": continuous,
+                    "sessions": self.all_sessions[-5000:],
+                }
+            temporary = self.data_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            temporary.replace(self.data_file)
+        except OSError:
+            # Storage error se timer chalta rahe; status me user ko bataya jayega.
+            self.status.config(text="●  SAVE ISSUE · CHECK APPDATA STORAGE", fg=self.orange)
+
+    def scan_cameras(self):
+        """DirectShow se camera friendly names laata hai, warna camera indices ka fallback dikhata hai."""
+        try:
+            names = FilterGraph().get_input_devices() if FilterGraph else []
+            self.camera_sources = [(str(name), index) for index, name in enumerate(names)]
+        except Exception:
+            self.camera_sources = []
+        if not self.camera_sources:
+            self.camera_sources = [(f"Camera {index} (index {index})", index) for index in range(5)]
+        if hasattr(self, "camera_menu"):
+            menu = self.camera_menu["menu"]
+            menu.delete(0, "end")
+            for name, _index in self.camera_sources:
+                menu.add_radiobutton(label=name, variable=self.camera_var, value=name)
+            if self.camera_var.get() not in [name for name, _ in self.camera_sources]:
+                self.camera_var.set(self.camera_sources[0][0])
+
+    def selected_camera_index(self):
+        selected = self.camera_var.get()
+        return next((index for name, index in self.camera_sources if name == selected), 0)
+
+    def add_session_record(self, start_time, end_time, duration):
+        """Completed presence streak ko date, start/end aur seconds ke saath history me rakhta hai."""
+        if start_time is None or duration <= 0:
+            return
+        self.all_sessions.append({
+            "date": start_time.date().isoformat(),
+            "start": start_time.strftime("%H:%M:%S"),
+            "end": end_time.strftime("%H:%M:%S"),
+            "seconds": round(duration),
+        })
+        self.session_wall_start = None
+
+    def make_button(self, parent, text, command, background, foreground):
+        # Reusable button style: sabhi controls ka size, rang aur hover response ek jaisa rahe.
+        button = tk.Button(parent, text=text, command=command, bg=background, fg=foreground,
+                         activebackground=background, activeforeground=foreground,
+                         relief="raised", bd=1, padx=18, pady=12,
+                         font=("Segoe UI", 9, "bold"), cursor="hand2",
+                         highlightthickness=1, highlightbackground="#34496d")
+        button.bind("<Enter>", lambda _event: button.config(relief="raised", bd=2))
+        button.bind("<Leave>", lambda _event: button.config(relief="raised", bd=1))
+        return button
+
+    def start(self):
+        # Start ko baar-baar dabane par doosra camera/thread na khule.
+        if self.running:
+            return
+        try:
+            if self.model is None:
+                # YOLO person detector ko sirf ek baar load karke agli starts me reuse karte hain.
+                self.status.config(text="●  LOADING PERSON DETECTOR…")
+                self.root.update_idletasks()
+                self.model = YOLO("yolo11n.pt")
+            device_index = self.selected_camera_index()
+            # Windows par alag camera drivers alag backends maang sakte hain; pehle DirectShow, phir MSMF try hota hai.
+            self.camera = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
+            if not self.camera.isOpened():
+                self.camera.release()
+                self.camera = cv2.VideoCapture(device_index, cv2.CAP_MSMF)
+            if not self.camera.isOpened():
+                self.camera.release()
+                self.camera = None
+                raise RuntimeError("Could not open webcam. Check camera permissions or close other camera apps.")
+            # Chhota camera buffer purane frames ki queue rokta hai, isse preview zyada live lagta hai.
+            self.camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self.running = True
+            self.manual_paused = False
+            self.status.config(text="●  CAMERA ON · LOOKING FOR YOU", fg=self.accent)
+            self.stop_event.clear()
+            # Camera aur AI inference ko alag thread me chalate hain, taaki buttons/window freeze na hon.
+            self.camera_thread = threading.Thread(target=self.camera_loop, daemon=True)
+            self.camera_thread.start()
+            self.update_frame()
+        except Exception as exc:
+            self.stop()
+            messagebox.showerror("Camera / detector error", str(exc))
+
+    def camera_loop(self):
+        """Read camera continuously and run the heavier person model in the background."""
+        # Ye loop camera se latest image leta hai; window thread sirf us image ko dikhata hai.
+        while self.running and not self.stop_event.is_set():
+            camera = self.camera
+            if camera is None:
+                break
+            ok, frame = camera.read()
+            if not ok:
+                time.sleep(0.03)
+                continue
+            self.frame_count += 1
+            # Har frame par YOLO chalana mehnga hai; har chauthe frame par chala kar CPU load kam hota hai.
+            if self.frame_count % 4 == 0:
+                try:
+                    # Chhoti image aur 320 inference size detection ko tez banate hain; person detection ke liye kaafi hain.
+                    small = cv2.resize(frame, (416, 312), interpolation=cv2.INTER_AREA)
+                    result = self.model.predict(
+                        small, imgsz=320, classes=[0], conf=0.4, verbose=False
+                    )[0]
+                    detected = result.boxes is not None and len(result.boxes) > 0
+                    now = time.monotonic()
+                    # Person mila toh session start/continue; 2 seconds tak na mile toh us session ko pause karte hain.
+                    with self.state_lock:
+                        if detected:
+                            self.last_seen = now
+                            if not self.present and not self.manual_paused:
+                                self.segment_start = now
+                                self.session_wall_start = datetime.now()
+                                self.break_notified = False
+                            if not self.manual_paused:
+                                self.present = True
+                        elif self.present and now - self.last_seen >= self.absence_seconds:
+                            if self.segment_start is not None:
+                                duration = now - self.segment_start
+                                self.elapsed += duration
+                                self.continuous_elapsed += duration
+                                self.add_session_record(
+                                    self.session_wall_start, datetime.now(), duration
+                                )
+                            self.segment_start = None
+                            self.present = False
+                            self.continuous_elapsed = 0.0
+                            self.break_notified = False
+                except Exception as exc:
+                    self.root.after(0, lambda error=str(exc): self.status.config(
+                        text=f"●  DETECTOR ISSUE · {error[:55]}", fg=self.orange
+                    ))
+            # UI ko latest camera image dete hain; lock se frame half-written state me nahi milta.
+            with self.state_lock:
+                self.latest_frame = frame
+
+    def update_frame(self):
+        # UI loop camera se alag hai; latest frame display karta hai aur status label update karta hai.
+        if not self.running:
+            return
+        with self.state_lock:
+            frame = None if self.latest_frame is None else self.latest_frame.copy()
+            detected_now = self.present
+        if frame is not None:
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            image = Image.fromarray(rgb)
+            image.thumbnail((1000, 560), Image.Resampling.BILINEAR)
+            self.image_ref = ImageTk.PhotoImage(image)
+            self.preview.config(image=self.image_ref, text="")
+        if self.manual_paused:
+            self.status.config(text="●  MANUALLY PAUSED · CAMERA STILL ON", fg=self.orange)
+        else:
+            self.status.config(
+                text="●  YOU’RE IN VIEW · TIMER RUNNING" if detected_now else "●  YOU’RE OUT OF VIEW · TIMER PAUSED",
+                fg=self.accent if detected_now else self.orange,
+            )
+        self.root.after(16, self.update_frame)
+
+    def tick_clock(self):
+        # Stopwatch ko wall clock se nahi, monotonic time se chalate hain; system clock change se timer nahi bigadta.
+        with self.state_lock:
+            total = self.elapsed
+            if self.present and self.segment_start is not None:
+                total += time.monotonic() - self.segment_start
+            detected_now = self.present
+        seconds = int(total)
+        h, rem = divmod(seconds, 3600)
+        m, s = divmod(rem, 60)
+        self.clock.config(text=f"{h:02d}:{m:02d}:{s:02d}")
+        goal_seconds = max(1.0, self.goal_hours * 3600)
+        percent = min(100, int(total / goal_seconds * 100))
+        self.goal_progress["value"] = percent
+        self.goal_label.config(text=f"Daily goal: {percent}%  ({self.goal_hours:g}h)")
+        if self.mini_window is not None and self.mini_window.winfo_exists():
+            self.mini_clock.config(text=f"{h:02d}:{m:02d}:{s:02d}")
+            self.mini_status.config(text="●  FOCUSING" if detected_now else "●  PAUSED")
+
+        # Active time ka har naya poora ghanta ek baar beep karta hai, restart ke baad bhi duplicate nahi.
+        completed_hours = int(total // 3600)
+        if completed_hours > self.last_beep_hour:
+            self.last_beep_hour = completed_hours
+            if self.beep_enabled:
+                try:
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                except RuntimeError:
+                    pass
+
+        # Nirdharit lagataar focus time ke baad ek break reminder dikhata hai.
+        with self.state_lock:
+            continuous = self.continuous_elapsed
+            if self.present and self.segment_start is not None:
+                continuous += time.monotonic() - self.segment_start
+        if self.running and not self.manual_paused and continuous >= self.break_minutes * 60 and not self.break_notified:
+            self.break_notified = True
+            self.root.after(0, lambda: messagebox.showinfo("FocusTime break", "You've been focused for a while. Take a short break."))
+
+        if time.monotonic() - self.last_save >= 5:
+            self.save_state()
+            self.last_save = time.monotonic()
+        self.root.after(250, self.tick_clock)
+
+    def stop(self):
+        # Thread ko rukne ka signal dekar camera resource release karte hain.
+        self.running = False
+        self.stop_event.set()
+        worker = self.camera_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=0.6)
+        if self.camera is not None:
+            self.camera.release()
+            self.camera = None
+        self.camera_thread = None
+        with self.state_lock:
+            if self.present and self.segment_start is not None:
+                duration = time.monotonic() - self.segment_start
+                self.elapsed += duration
+                self.continuous_elapsed += duration
+                self.add_session_record(self.session_wall_start, datetime.now(), duration)
+            self.present = False
+            self.segment_start = None
+            self.latest_frame = None
+            self.continuous_elapsed = 0.0
+            self.break_notified = False
+            self.manual_paused = False
+        self.status.config(text="●  CAMERA OFF · TIMER PAUSED", fg=self.muted)
+        self.preview.config(image="", text="Press Start camera to begin")
+        self.image_ref = None
+        self.pause_button.config(text="Ⅱ  PAUSE")
+        self.save_state()
+
+    def toggle_pause(self):
+        """Camera ko chalu rakhkar timer ko manual pause/resume karta hai."""
+        if not self.running:
+            return
+        if not self.manual_paused:
+            with self.state_lock:
+                if self.present and self.segment_start is not None:
+                    duration = time.monotonic() - self.segment_start
+                    self.elapsed += duration
+                    self.continuous_elapsed += duration
+                    self.add_session_record(self.session_wall_start, datetime.now(), duration)
+                self.present = False
+                self.segment_start = None
+                self.manual_paused = True
+            self.pause_button.config(text="▶  RESUME")
+            self.status.config(text="●  MANUALLY PAUSED · CAMERA STILL ON", fg=self.orange)
+        else:
+            with self.state_lock:
+                self.manual_paused = False
+                self.continuous_elapsed = 0.0
+                self.break_notified = False
+            self.pause_button.config(text="Ⅱ  PAUSE")
+            self.status.config(text="●  RESUMED · LOOKING FOR YOU", fg=self.accent)
+        self.save_state()
+
+    def toggle_mini(self):
+        """Top-most mini window me timer dikhata hai aur main dashboard ko hide karta hai."""
+        if self.mini_window is not None and self.mini_window.winfo_exists():
+            self.show_main_window()
+            return
+        mini = tk.Toplevel(self.root)
+        self.mini_window = mini
+        mini.title("FocusTime Mini")
+        mini.geometry("340x190")
+        mini.configure(bg=self.bg)
+        mini.attributes("-topmost", True)
+        mini.protocol("WM_DELETE_WINDOW", self.show_main_window)
+        tk.Label(mini, text="FOCUSTIME  ·  MINI", bg=self.bg, fg=self.accent,
+                 font=("Segoe UI", 9, "bold")).pack(pady=(14, 2))
+        self.mini_clock = tk.Label(mini, text="00:00:00", bg=self.bg, fg="#f5f7ff",
+                                   font=("Segoe UI Semibold", 31))
+        self.mini_clock.pack()
+        self.mini_status = tk.Label(mini, text="●  CAMERA OFF", bg=self.bg, fg=self.muted,
+                                    font=("Segoe UI", 9, "bold"))
+        self.mini_status.pack(pady=2)
+        row = tk.Frame(mini, bg=self.bg)
+        row.pack(pady=8)
+        self.make_button(row, "PAUSE / RESUME", self.toggle_pause, "#202b40", "#eef3ff").pack(side="left", padx=4)
+        self.make_button(row, "FULL APP", self.show_main_window, self.accent, "#07130f").pack(side="left", padx=4)
+        self.root.withdraw()
+
+    def show_main_window(self):
+        if self.mini_window is not None and self.mini_window.winfo_exists():
+            self.mini_window.destroy()
+        self.mini_window = None
+        self.root.deiconify()
+        self.root.lift()
+
+    def session_rows(self):
+        rows = list(self.all_sessions)
+        with self.state_lock:
+            if self.present and self.segment_start is not None and self.session_wall_start is not None:
+                rows.append({
+                    "date": self.session_wall_start.date().isoformat(),
+                    "start": self.session_wall_start.strftime("%H:%M:%S"),
+                    "end": "Active",
+                    "seconds": round(time.monotonic() - self.segment_start),
+                })
+        return rows
+
+    def show_history(self):
+        """Focus sessions ki date, start/end time aur duration table me dikhata hai."""
+        window = tk.Toplevel(self.root)
+        window.title("FocusTime Session History")
+        window.geometry("620x440")
+        window.configure(bg=self.bg)
+        tk.Label(window, text="SESSION HISTORY", bg=self.bg, fg=self.accent,
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=18, pady=(16, 8))
+        columns = ("date", "start", "end", "duration")
+        table = ttk.Treeview(window, columns=columns, show="headings", height=15)
+        for key, label, width in (("date", "Date", 140), ("start", "Start", 110),
+                                  ("end", "End", 110), ("duration", "Focus time", 160)):
+            table.heading(key, text=label)
+            table.column(key, width=width, anchor="center")
+        table.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        for session in reversed(self.session_rows()[-1000:]):
+            seconds = int(session.get("seconds", 0))
+            duration = f"{seconds // 3600:02}:{(seconds % 3600) // 60:02}:{seconds % 60:02}"
+            table.insert("", "end", values=(session.get("date"), session.get("start"), session.get("end"), duration))
+
+    def export_csv(self):
+        """Session history ko CSV me save karta hai, jise Excel ya Sheets me khol sakte hain."""
+        path = filedialog.asksaveasfilename(
+            title="Export FocusTime history", defaultextension=".csv",
+            filetypes=[("CSV file", "*.csv")], initialfile="focustime_sessions.csv",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as file:
+                writer = csv.DictWriter(file, fieldnames=("date", "start", "end", "seconds"))
+                writer.writeheader()
+                writer.writerows(self.session_rows())
+            messagebox.showinfo("Export complete", f"Session history exported to:\n{path}")
+        except OSError as exc:
+            messagebox.showerror("Export failed", str(exc))
+
+    def open_settings(self):
+        """Daily goal, absence delay, break interval aur hourly beep set karne deta hai."""
+        window = tk.Toplevel(self.root)
+        window.title("FocusTime Settings")
+        window.geometry("460x410")
+        window.configure(bg=self.bg)
+        window.resizable(False, False)
+        tk.Label(window, text="FOCUS SETTINGS", bg=self.bg, fg=self.accent,
+                 font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=22, pady=(20, 12))
+        form = tk.Frame(window, bg=self.card, padx=18, pady=15)
+        form.pack(fill="x", padx=18)
+        goal_hours_var = tk.StringVar(value=str(int(self.goal_hours)))
+        goal_minutes_var = tk.StringVar(value=str(round((self.goal_hours % 1) * 60)))
+        delay_var = tk.StringVar(value=str(self.absence_seconds))
+        break_var = tk.StringVar(value=str(self.break_minutes))
+        tk.Label(form, text="Daily goal", bg=self.card, fg="#e8edf7",
+                 font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w", pady=8)
+        goal_controls = tk.Frame(form, bg=self.card)
+        goal_controls.grid(row=0, column=1, sticky="e", padx=(16, 0))
+        tk.Spinbox(goal_controls, from_=0, to=24, textvariable=goal_hours_var,
+                   width=4, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                   relief="flat", font=("Segoe UI", 10)).pack(side="left")
+        tk.Label(goal_controls, text="hr", bg=self.card, fg=self.muted).pack(side="left", padx=(3, 8))
+        tk.Spinbox(goal_controls, from_=0, to=59, textvariable=goal_minutes_var,
+                   width=4, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                   relief="flat", font=("Segoe UI", 10)).pack(side="left")
+        tk.Label(goal_controls, text="min", bg=self.card, fg=self.muted).pack(side="left", padx=(3, 0))
+        fields = (
+            ("Pause after no detection (seconds)", delay_var, 1, 15, 1),
+            ("Break reminder (minutes)", break_var, 15, 240, 15),
+        )
+        for row, (label, variable, low, high, increment) in enumerate(fields, start=1):
+            tk.Label(form, text=label, bg=self.card, fg="#e8edf7",
+                     font=("Segoe UI", 9)).grid(row=row, column=0, sticky="w", pady=8)
+            tk.Spinbox(form, from_=low, to=high, increment=increment, textvariable=variable,
+                       width=8, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                       relief="flat", font=("Segoe UI", 10)).grid(row=row, column=1, sticky="e", padx=(16, 0))
+        beep_var = tk.BooleanVar(value=self.beep_enabled)
+        tk.Checkbutton(form, text="Beep every active hour", variable=beep_var, bg=self.card,
+                       fg="#e8edf7", selectcolor="#19243a", activebackground=self.card,
+                       activeforeground="#ffffff").grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 4))
+
+        def apply_settings():
+            try:
+                goal_hours = int(goal_hours_var.get())
+                goal_minutes = int(goal_minutes_var.get())
+                total_goal_minutes = goal_hours * 60 + goal_minutes
+                if not (0 <= goal_hours <= 24 and 0 <= goal_minutes <= 59
+                        and 1 <= total_goal_minutes <= 24 * 60):
+                    raise ValueError
+                self.goal_hours = total_goal_minutes / 60
+                self.absence_seconds = min(15.0, max(1.0, float(delay_var.get())))
+                self.break_minutes = min(240, max(15, int(break_var.get())))
+                self.beep_enabled = beep_var.get()
+            except ValueError:
+                messagebox.showerror("Invalid setting", "Enter valid numbers for all settings.", parent=window)
+                return
+            self.save_state()
+            window.destroy()
+
+        self.make_button(window, "SAVE SETTINGS", apply_settings, self.accent, "#07130f").pack(pady=18)
+
+    def reset(self):
+        # Reset se aaj ka timer aur aaj ki sessions history clear hoti hai; pehle user se confirm karte hain.
+        if not messagebox.askyesno("Reset today's timer", "Reset today's total and clear today's session history?"):
+            return
+        with self.state_lock:
+            if self.present and self.segment_start is not None:
+                self.segment_start = time.monotonic()
+                self.session_wall_start = datetime.now()
+            self.elapsed = 0.0
+            self.last_beep_hour = 0
+            self.continuous_elapsed = 0.0
+            self.break_notified = False
+            self.all_sessions = [session for session in self.all_sessions if session.get("date") != self.day_key]
+        self.save_state()
+
+    def close(self):
+        # Window band karne se pehle camera zaroor release karna chahiye.
+        self.stop()
+        if self.mini_window is not None and self.mini_window.winfo_exists():
+            self.mini_window.destroy()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    app = tk.Tk()
+    PresenceStopwatch(app)
+    app.mainloop()
