@@ -41,6 +41,11 @@ class PresenceStopwatch:
         self.camera = None
         # Ye state batati hai ki camera chal raha hai aur person abhi view me hai ya nahi.
         self.running = False
+        # Pehli baar Start par Windows camera privacy settings samjhane ke liye state.
+        self.camera_notice_shown = False
+        # Detector ko background me load karte waqt UI thread responsive rehti hai.
+        self.starting = False
+        self.start_generation = 0
         self.present = False
         self.last_seen = 0.0
         self.elapsed = 0.0
@@ -162,7 +167,8 @@ class PresenceStopwatch:
         self.camera_menu["menu"].config(bg="#19243a", fg="#eef3ff", activebackground="#455f8c")
         self.camera_menu.pack(side="left", padx=(0, 10))
         self.make_button(controls, "↻", self.scan_cameras, "#202b40", "#eef3ff").pack(side="left", padx=(0, 8))
-        self.make_button(controls, "▶  START", self.start, self.accent, "#07130f").pack(side="left", padx=(0, 7))
+        self.start_button = self.make_button(controls, "▶  START", self.start, self.accent, "#07130f")
+        self.start_button.pack(side="left", padx=(0, 7))
         self.pause_button = self.make_button(controls, "Ⅱ  PAUSE", self.toggle_pause, "#202b40", "#eef3ff")
         self.pause_button.pack(side="left", padx=7)
         self.make_button(controls, "■  STOP", self.stop, "#202b40", "#eef3ff").pack(side="left", padx=7)
@@ -272,40 +278,127 @@ class PresenceStopwatch:
         return button
 
     def start(self):
-        # Start ko baar-baar dabane par doosra camera/thread na khule.
-        if self.running:
+        # Loading ke dauran dobara click se ek se zyada model/camera thread na bane.
+        if self.running or self.starting:
             return
+        # Windows classic desktop apps ko browser jaisa system permission popup nahi milta.
+        # Isliye pehli baar camera chalane se pehle settings ka seedha rasta dikhate hain.
+        if not self.camera_notice_shown:
+            self.show_camera_setup()
+            return
+        self.begin_start()
+
+    def show_camera_setup(self):
+        """Pehli baar camera ki Windows privacy settings ko user ko saaf batata hai."""
+        window = tk.Toplevel(self.root)
+        window.title("Camera access for FocusTime")
+        window.configure(bg=self.card)
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.grab_set()
+        tk.Label(window, text="Allow camera access", bg=self.card, fg="#f5f7ff",
+                 font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=22, pady=(20, 8))
+        tk.Label(
+            window,
+            text=("Windows may not show a permission popup for desktop apps. In Camera settings, turn on:\n\n"
+                  "• Camera access\n• Let apps access your camera\n• Let desktop apps access your camera\n\n"
+                  "Then return here and choose Continue. Close Meet, OBS, or Camera if the webcam is busy."),
+            bg=self.card, fg=self.muted, justify="left", wraplength=420,
+            font=("Segoe UI", 10),
+        ).pack(anchor="w", padx=22, pady=(0, 16))
+        buttons = tk.Frame(window, bg=self.card)
+        buttons.pack(fill="x", padx=18, pady=(0, 18))
+
+        def open_camera_settings():
+            # Windows Settings page for webcam privacy switches.
+            try:
+                os.startfile("ms-settings:privacy-webcam")
+            except OSError as exc:
+                messagebox.showerror("Could not open Settings", str(exc), parent=window)
+
+        self.make_button(buttons, "Open Camera Settings", open_camera_settings,
+                         "#202b40", "#eef3ff").pack(side="left", padx=4)
+
+        def continue_starting():
+            self.camera_notice_shown = True
+            window.destroy()
+            self.begin_start()
+
+        self.make_button(buttons, "Continue", continue_starting,
+                         self.accent, "#07130f").pack(side="right", padx=4)
+
+    def begin_start(self):
+        """Model aur webcam ko worker thread me kholta hai, taaki window hang na ho."""
+        if self.running or self.starting:
+            return
+        self.starting = True
+        self.start_generation += 1
+        generation = self.start_generation
+        device_index = self.selected_camera_index()
+        self.start_button.config(state="disabled")
+        self.status.config(text="●  LOADING PERSON DETECTOR… THE WINDOW WILL STAY RESPONSIVE", fg=self.orange)
+        self.preview.config(text="Loading person detector. First launch may need internet.")
+        self.stop_event.clear()
+        # YOLO ka first-run download/load heavy hota hai; ise Tkinter UI thread par nahi chalate.
+        threading.Thread(target=self.prepare_camera, args=(device_index, generation), daemon=True).start()
+
+    def prepare_camera(self, device_index, generation):
+        """Background worker me detector aur webcam taiyar karke result UI thread ko bhejta hai."""
+        camera = None
         try:
-            if self.model is None:
-                # YOLO person detector ko sirf ek baar load karke agli starts me reuse karte hain.
-                self.status.config(text="●  LOADING PERSON DETECTOR…")
-                self.root.update_idletasks()
-                self.model = YOLO("yolo11n.pt")
-            device_index = self.selected_camera_index()
+            model = self.model if self.model is not None else YOLO("yolo11n.pt")
             # Windows par alag camera drivers alag backends maang sakte hain; pehle DirectShow, phir MSMF try hota hai.
-            self.camera = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
-            if not self.camera.isOpened():
-                self.camera.release()
-                self.camera = cv2.VideoCapture(device_index, cv2.CAP_MSMF)
-            if not self.camera.isOpened():
-                self.camera.release()
-                self.camera = None
-                raise RuntimeError("Could not open webcam. Check camera permissions or close other camera apps.")
+            camera = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
+            if not camera.isOpened():
+                camera.release()
+                camera = cv2.VideoCapture(device_index, cv2.CAP_MSMF)
+            if not camera.isOpened():
+                raise RuntimeError(
+                    "Could not open webcam. In Windows Settings > Privacy & security > Camera, "
+                    "turn on Camera access and Let desktop apps access your camera. "
+                    "Also close other camera apps such as Meet, OBS, or Camera."
+                )
             # Chhota camera buffer purane frames ki queue rokta hai, isse preview zyada live lagta hai.
-            self.camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            self.running = True
-            self.manual_paused = False
-            self.status.config(text="●  CAMERA ON · LOOKING FOR YOU", fg=self.accent)
-            self.stop_event.clear()
-            # Camera aur AI inference ko alag thread me chalate hain, taaki buttons/window freeze na hon.
-            self.camera_thread = threading.Thread(target=self.camera_loop, daemon=True)
-            self.camera_thread.start()
-            self.update_frame()
+            camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self.root.after(0, lambda loaded_model=model, opened_camera=camera:
+                            self.finish_start(loaded_model, opened_camera, generation))
         except Exception as exc:
-            self.stop()
-            messagebox.showerror("Camera / detector error", str(exc))
+            if camera is not None:
+                camera.release()
+            try:
+                self.root.after(0, lambda error=str(exc): self.fail_start(error, generation))
+            except tk.TclError:
+                # Window band ho chuki ho toh worker bas cleanly exit karta hai.
+                pass
+
+    def finish_start(self, model, camera, generation):
+        """Taiyar detector/camera ko UI thread par app ke live state me lagata hai."""
+        if generation != self.start_generation or not self.starting:
+            camera.release()
+            return
+        self.model = model
+        self.camera = camera
+        self.starting = False
+        self.start_button.config(state="normal")
+        self.running = True
+        self.manual_paused = False
+        self.status.config(text="●  CAMERA ON · LOOKING FOR YOU", fg=self.accent)
+        # Camera frames aur AI inference background thread me chalte hain.
+        self.camera_thread = threading.Thread(target=self.camera_loop, daemon=True)
+        self.camera_thread.start()
+        self.update_frame()
+
+    def fail_start(self, error, generation):
+        """Worker error ko window hang kiye bina UI par dikhata aur controls restore karta hai."""
+        if generation != self.start_generation:
+            return
+        self.starting = False
+        self.start_button.config(state="normal")
+        self.status.config(text="●  CAMERA OFF · TIMER PAUSED", fg=self.muted)
+        self.preview.config(image="", text="Press Start camera to begin")
+        messagebox.showerror("Camera / detector error", error)
 
     def camera_loop(self):
         """Read camera continuously and run the heavier person model in the background."""
@@ -426,6 +519,14 @@ class PresenceStopwatch:
 
     def stop(self):
         # Thread ko rukne ka signal dekar camera resource release karte hain.
+        if self.starting:
+            self.starting = False
+            self.start_generation += 1
+            self.start_button.config(state="normal")
+            self.status.config(text="●  CAMERA OFF · TIMER PAUSED", fg=self.muted)
+            self.preview.config(image="", text="Press Start camera to begin")
+            self.save_state()
+            return
         self.running = False
         self.stop_event.set()
         worker = self.camera_thread

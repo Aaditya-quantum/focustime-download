@@ -1,5 +1,5 @@
 #define AppName "FocusTime"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppPublisher "Aaditya Shriwash"
 #define AppExeName "FocusTime.exe"
 
