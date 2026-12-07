@@ -1,13 +1,16 @@
 # FocusTime: camera me person dikhe tabhi active time count hota hai.
 # Neeche # comments batate hain ki important code kya karta hai aur kyun.
 import csv
+import calendar
 import json
 import os
 import sys
 import time
 import tkinter as tk
 import threading
-from datetime import date, datetime
+import urllib.request
+import webbrowser
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import winsound
@@ -15,6 +18,20 @@ import winsound
 import cv2
 from PIL import Image, ImageTk
 from ultralytics import YOLO
+
+APP_VERSION = "1.2.0"
+SOUND_CHOICES = {
+    "Gotham chime": "SystemAsterisk",
+    "Soft reminder": "SystemQuestion",
+    "Bright alert": "SystemExclamation",
+    "Classic bell": "SystemWelcome",
+}
+THEMES = {
+    "Gotham": ("#c9a64c", "#f0d27a"),
+    "Crimson": ("#ff4053", "#ff8765"),
+    "Nightfall": ("#38bfd1", "#8be3ee"),
+    "Emerald": ("#54c995", "#e5c674"),
+}
 
 try:
     # PyGrabber Windows DirectShow se cameras ke asli naam dhoondhta hai.
@@ -82,10 +99,15 @@ class PresenceStopwatch:
         self.absence_seconds = 2.0
         self.break_minutes = 60
         self.beep_enabled = True
+        self.hourly_sound = "SystemAsterisk"
+        self.session_label = "Focus"
+        self.theme_name = "Gotham"
+        self.goal_celebrated_date = ""
         self.break_notified = False
         self.last_beep_hour = 0
         self.continuous_elapsed = 0.0
         self.session_wall_start = None
+        self.active_session_label = self.session_label
         self.all_sessions = []
         self.day_key = date.today().isoformat()
         self.last_save = 0.0
@@ -100,12 +122,15 @@ class PresenceStopwatch:
         header.pack(fill="x", padx=32, pady=(22, 14))
         brand = tk.Frame(header, bg=self.bg)
         brand.pack(side="left")
-        logo = tk.Canvas(brand, width=48, height=48, bg=self.bg, highlightthickness=0)
+        logo = tk.Canvas(brand, width=52, height=52, bg=self.bg, highlightthickness=0)
         logo.pack(side="left", padx=(0, 12))
-        # Website ke tilted red mark ko simple canvas shapes se draw karte hain; extra image file bundle nahi hoti.
-        logo.create_polygon(9, 10, 34, 4, 44, 29, 20, 43, fill="#611a27", outline=self.accent, width=2)
-        logo.create_polygon(12, 12, 33, 7, 39, 23, 18, 30, fill="#ff4053", outline="")
-        logo.create_polygon(18, 30, 39, 23, 43, 31, 20, 43, fill="#bd1d36", outline="")
+        # Gotham-style mark: concentric signal rings and a sharp F, mirrored by the website logo.
+        logo.create_oval(3, 3, 49, 49, fill="#17141a", outline="#56303a", width=2)
+        logo.create_oval(8, 8, 44, 44, fill="#251218", outline=self.accent, width=2)
+        self.logo_canvas = logo
+        self.logo_mark = logo.create_polygon(17, 15, 36, 15, 36, 20, 23, 20, 23, 25, 33, 25,
+                                              33, 30, 23, 30, 23, 38, 17, 38,
+                                              fill=self.orange, outline="")
         title_box = tk.Frame(brand, bg=self.bg)
         title_box.pack(side="left")
         tk.Label(title_box, text="FOCUSTIME  /  FOCUS TRACKER", bg=self.bg, fg=self.accent,
@@ -198,12 +223,13 @@ class PresenceStopwatch:
         self.make_button(controls, "■  STOP", self.stop, "#281a20", "#f7f1f4").pack(side="left", padx=7)
         self.make_button(controls, "↻  RESET", self.reset, "#352019", "#ffb18d").pack(side="left", padx=7)
 
-        tools_row = tk.Frame(root, bg=self.bg)
-        tools_row.pack(fill="x", padx=32, pady=(0, 5))
-        self.make_button(tools_row, "▣  MINI TIMER", self.toggle_mini, "#25171e", "#ff9aa3").pack(side="left", padx=(0, 8))
-        self.make_button(tools_row, "▤  HISTORY", self.show_history, "#25171e", "#ff9aa3").pack(side="left", padx=8)
-        self.make_button(tools_row, "⇩  EXPORT CSV", self.export_csv, "#25171e", "#ff9aa3").pack(side="left", padx=8)
-        self.make_button(tools_row, "⚙  SETTINGS", self.open_settings, "#352019", "#ffb18d").pack(side="right")
+        self.tools_row = tk.Frame(root, bg=self.bg)
+        self.tools_row.pack(fill="x", padx=32, pady=(0, 5))
+        self.make_button(self.tools_row, "▣  MINI TIMER", self.toggle_mini, "#25171e", "#ff9aa3").pack(side="left", padx=(0, 8))
+        self.make_button(self.tools_row, "▦  PROGRESS", self.show_progress, "#25171e", "#ff9aa3").pack(side="left", padx=8)
+        self.make_button(self.tools_row, "▤  HISTORY", self.show_history, "#25171e", "#ff9aa3").pack(side="left", padx=8)
+        self.make_button(self.tools_row, "⇩  EXPORT CSV", self.export_csv, "#25171e", "#ff9aa3").pack(side="left", padx=8)
+        self.make_button(self.tools_row, "⚙  SETTINGS", self.open_settings, "#352019", "#ffb18d").pack(side="right")
         tk.Label(root, text="F6 pause/resume  ·  F7 stop  ·  F8 reset  ·  F9 mini timer  ·  Beep every active hour",
                  bg=self.bg, fg=self.muted, font=("Segoe UI", 9)).pack(anchor="w", padx=36, pady=(0, 10))
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -211,7 +237,9 @@ class PresenceStopwatch:
         self.root.bind_all("<F7>", lambda _event: self.stop())
         self.root.bind_all("<F8>", lambda _event: self.reset())
         self.root.bind_all("<F9>", lambda _event: self.toggle_mini())
+        self.apply_theme(self.theme_name)
         self.tick_clock()
+        self.root.after(1800, self.check_for_update)
 
     def animate_brand_text(self):
         # Sirf app ke opening par ek short pulse chalta hai; ongoing animation CPU nahi leti.
@@ -226,6 +254,101 @@ class PresenceStopwatch:
 
         self.root.after(180, pulse)
 
+    def check_for_update(self):
+        """Quietly check GitHub in the background; network errors never block app startup."""
+        def fetch():
+            try:
+                request = urllib.request.Request(
+                    "https://api.github.com/repos/Aaditya-quantum/focustime-download/releases/latest",
+                    headers={"User-Agent": "FocusTime"},
+                )
+                with urllib.request.urlopen(request, timeout=4) as response:
+                    latest = json.loads(response.read().decode("utf-8")).get("tag_name", "").lstrip("v")
+                if latest and tuple(map(int, latest.split("."))) > tuple(map(int, APP_VERSION.split("."))):
+                    self.root.after(0, lambda: self.show_update_button(latest))
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def show_update_button(self, version):
+        if not hasattr(self, "update_button"):
+            self.update_button = self.make_button(
+                self.tools_row, "⬆  UPDATE AVAILABLE", self.open_latest_release,
+                "#302414", "#f0d27a",
+            )
+        self.update_button.config(text=f"⬆  UPDATE v{version}")
+        if not self.update_button.winfo_ismapped():
+            self.update_button.pack(side="right", padx=8)
+
+    @staticmethod
+    def open_latest_release():
+        webbrowser.open("https://aaditya-quantum.github.io/focustime-download/")
+
+    def play_hourly_sound(self):
+        try:
+            winsound.PlaySound(self.hourly_sound, winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except (RuntimeError, TypeError):
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+
+    def preview_hourly_sound(self, sound_name):
+        sound = SOUND_CHOICES.get(sound_name, "SystemAsterisk")
+        try:
+            winsound.PlaySound(sound, winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except (RuntimeError, TypeError):
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+
+    def apply_theme(self, theme_name):
+        """Apply a restrained accent preset while keeping the Gotham-dark surfaces."""
+        self.theme_name = theme_name if theme_name in THEMES else "Gotham"
+        self.accent, self.orange = THEMES[self.theme_name]
+        if hasattr(self, "logo_canvas"):
+            self.logo_canvas.itemconfig(self.logo_mark, fill=self.orange)
+        def mix(base, tint, amount):
+            channels = [int(base[i:i + 2], 16) for i in (1, 3, 5)]
+            accents = [int(tint[i:i + 2], 16) for i in (1, 3, 5)]
+            return "#" + "".join(f"{round(a * (1 - amount) + b * amount):02x}"
+                                  for a, b in zip(channels, accents))
+
+        surface = mix("#17141a", self.accent, .18)
+        raised = mix("#211b20", self.accent, .25)
+        border = mix("#49333b", self.accent, .36)
+        color_map = {
+            "#17141a": "#17141a", "#251218": surface, "#25171e": raised,
+            "#281a20": raised, "#352019": mix("#23191a", self.accent, .25),
+            "#56303a": border, "#63303b": border, "#3a242c": border,
+            "#3a252d": border, "#100d12": "#100d12", "#050407": "#050407",
+            "#0b0a0d": "#0b0a0d", "#ff4053": self.accent, "#ff7180": self.accent,
+            "#ff9aa3": self.accent, "#ffb1b6": self.orange, "#ff8765": self.orange,
+            "#ffb18d": self.orange,
+        }
+
+        def recolor(widget):
+            options = ("bg", "fg", "activebackground", "activeforeground", "highlightbackground", "selectcolor")
+            if not hasattr(widget, "_focustime_original_colors"):
+                originals = {}
+                for option in options:
+                    try:
+                        originals[option] = widget.cget(option)
+                    except tk.TclError:
+                        pass
+                widget._focustime_original_colors = originals
+            for option, original in widget._focustime_original_colors.items():
+                if isinstance(original, str) and original.lower() in color_map:
+                    try:
+                        widget.configure(**{option: color_map[original.lower()]})
+                    except tk.TclError:
+                        pass
+            for child in widget.winfo_children():
+                recolor(child)
+
+        self.root.configure(bg=self.bg)
+        recolor(self.root)
+        self.goal_progress.configure(style="Focus.Horizontal.TProgressbar")
+        style = ttk.Style(self.root)
+        style.configure("Focus.Horizontal.TProgressbar", troughcolor="#3a252d",
+                        background=self.accent, bordercolor="#3a252d",
+                        lightcolor=self.accent, darkcolor=self.accent)
+
     def load_state(self):
         """Pichhle runs ka timer/goal locally restore karta hai, taaki restart par progress na mite."""
         try:
@@ -235,6 +358,10 @@ class PresenceStopwatch:
             self.absence_seconds = float(saved.get("absence_seconds", self.absence_seconds))
             self.break_minutes = int(saved.get("break_minutes", self.break_minutes))
             self.beep_enabled = bool(saved.get("beep_enabled", self.beep_enabled))
+            self.hourly_sound = saved.get("hourly_sound", self.hourly_sound)
+            self.session_label = saved.get("session_label", self.session_label)
+            self.theme_name = saved.get("theme_name", self.theme_name)
+            self.goal_celebrated_date = saved.get("goal_celebrated_date", "")
             if saved.get("day") == self.day_key:
                 self.elapsed = float(saved.get("elapsed", 0.0))
                 self.last_beep_hour = int(saved.get("last_beep_hour", 0))
@@ -259,6 +386,10 @@ class PresenceStopwatch:
                     "absence_seconds": self.absence_seconds,
                     "break_minutes": self.break_minutes,
                     "beep_enabled": self.beep_enabled,
+                    "hourly_sound": self.hourly_sound,
+                    "session_label": self.session_label,
+                    "theme_name": self.theme_name,
+                    "goal_celebrated_date": self.goal_celebrated_date,
                     "last_beep_hour": self.last_beep_hour,
                     "continuous_elapsed": continuous,
                     "sessions": self.all_sessions[-5000:],
@@ -300,8 +431,10 @@ class PresenceStopwatch:
             "start": start_time.strftime("%H:%M:%S"),
             "end": end_time.strftime("%H:%M:%S"),
             "seconds": round(duration),
+            "label": self.active_session_label,
         })
         self.session_wall_start = None
+        self.active_session_label = self.session_label
 
     def make_button(self, parent, text, command, background, foreground):
         # Reusable button style: sabhi controls ka size, rang aur hover response ek jaisa rahe.
@@ -339,7 +472,8 @@ class PresenceStopwatch:
             window,
             text=("Windows may not show a permission popup for desktop apps. In Camera settings, turn on:\n\n"
                   "• Camera access\n• Let apps access your camera\n• Let desktop apps access your camera\n\n"
-                  "Then return here and choose Continue. Close Meet, OBS, or Camera if the webcam is busy."),
+                  "Choose your camera from the list below the preview, then press Continue to test it. "
+                  "If the preview stays blank, close Meet, OBS, or Camera and try again."),
             bg=self.card, fg=self.muted, justify="left", wraplength=420,
             font=("Segoe UI", 10),
         ).pack(anchor="w", padx=22, pady=(0, 16))
@@ -466,6 +600,7 @@ class PresenceStopwatch:
                             if not self.present and not self.manual_paused:
                                 self.segment_start = now
                                 self.session_wall_start = datetime.now()
+                                self.active_session_label = self.session_label
                                 self.break_notified = False
                             if not self.manual_paused:
                                 self.present = True
@@ -535,10 +670,12 @@ class PresenceStopwatch:
         if completed_hours > self.last_beep_hour:
             self.last_beep_hour = completed_hours
             if self.beep_enabled:
-                try:
-                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
-                except RuntimeError:
-                    pass
+                self.play_hourly_sound()
+
+        if total >= self.goal_hours * 3600 and self.goal_celebrated_date != self.day_key:
+            self.goal_celebrated_date = self.day_key
+            self.save_state()
+            self.root.after(0, self.show_goal_celebration)
 
         # Nirdharit lagataar focus time ke baad ek break reminder dikhata hai.
         with self.state_lock:
@@ -553,6 +690,23 @@ class PresenceStopwatch:
             self.save_state()
             self.last_save = time.monotonic()
         self.root.after(250, self.tick_clock)
+
+    def show_goal_celebration(self):
+        """Small non-modal toast celebrates the daily target without interrupting work."""
+        toast = tk.Toplevel(self.root)
+        toast.title("Daily goal complete")
+        toast.configure(bg="#17141a")
+        toast.resizable(False, False)
+        toast.attributes("-topmost", True)
+        tk.Label(toast, text="✦  GOAL COMPLETE", bg="#17141a", fg=self.orange,
+                 font=("Segoe UI", 13, "bold")).pack(padx=24, pady=(18, 5))
+        tk.Label(toast, text="Great focus today. Keep your streak going!", bg="#17141a",
+                 fg="#f7f1f4", font=("Segoe UI", 10)).pack(padx=24, pady=(0, 18))
+        toast.update_idletasks()
+        x = self.root.winfo_rootx() + self.root.winfo_width() - toast.winfo_width() - 24
+        y = self.root.winfo_rooty() + 24
+        toast.geometry(f"+{x}+{y}")
+        toast.after(5000, toast.destroy)
 
     def stop(self):
         # Thread ko rukne ka signal dekar camera resource release karte hain.
@@ -661,6 +815,77 @@ class PresenceStopwatch:
                 })
         return rows
 
+    def show_progress(self):
+        """Show a simple weekly bar chart and a monthly calendar of goal-complete days."""
+        window = tk.Toplevel(self.root)
+        window.title("FocusTime Progress")
+        window.geometry("620x610")
+        window.configure(bg=self.bg)
+        tk.Label(window, text="YOUR FOCUS PROGRESS", bg=self.bg, fg=self.accent,
+                 font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=22, pady=(18, 4))
+        tk.Label(window, text="Past 7 days · green dates mean you reached your daily goal",
+                 bg=self.bg, fg=self.muted, font=("Segoe UI", 9)).pack(anchor="w", padx=22, pady=(0, 10))
+
+        totals = {}
+        for session in self.session_rows():
+            try:
+                day = date.fromisoformat(session.get("date", ""))
+                totals[day] = totals.get(day, 0) + max(0, int(session.get("seconds", 0)))
+            except (ValueError, TypeError):
+                continue
+        week = tk.Canvas(window, height=155, bg=self.card, highlightthickness=1,
+                         highlightbackground="#3a242c")
+        week.pack(fill="x", padx=20, pady=(0, 14))
+        week_days = [date.today() - timedelta(days=offset) for offset in range(6, -1, -1)]
+        max_hours = max(self.goal_hours, max((totals.get(day, 0) / 3600 for day in week_days), default=0), 1)
+        week.bind("<Configure>", lambda _event: self.draw_week_chart(week, week_days, totals, max_hours))
+        self.draw_week_chart(week, week_days, totals, max_hours)
+
+        today = date.today()
+        month_title = tk.Label(window, text=today.strftime("%B %Y"), bg=self.card, fg="#f7f1f4",
+                               font=("Segoe UI", 12, "bold"))
+        month_title.pack(fill="x", padx=20, pady=(0, 0))
+        grid = tk.Frame(window, bg=self.card, padx=12, pady=10)
+        grid.pack(fill="both", expand=True, padx=20, pady=(0, 18))
+        goal_days = {day for day, seconds in totals.items() if seconds >= self.goal_hours * 3600}
+        for col, name in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+            tk.Label(grid, text=name, bg=self.card, fg=self.muted,
+                     font=("Segoe UI", 8, "bold")).grid(row=0, column=col, padx=8, pady=4)
+        weeks = calendar.monthcalendar(today.year, today.month)
+        for row, days in enumerate(weeks, start=1):
+            for col, day_num in enumerate(days):
+                if not day_num:
+                    continue
+                current = date(today.year, today.month, day_num)
+                reached = current in goal_days
+                color = "#183a2b" if reached else "#211e22"
+                fg = "#75e2a9" if reached else (self.orange if current == today else "#e8e2e6")
+                tk.Label(grid, text=f"{day_num:02}\n✓" if reached else f"{day_num:02}",
+                         width=6, height=2, bg=color, fg=fg,
+                         font=("Segoe UI", 9, "bold" if reached or current == today else "normal"),
+                         relief="flat").grid(row=row, column=col, padx=4, pady=3)
+
+    def draw_week_chart(self, canvas, days, totals, max_hours):
+        canvas.delete("all")
+        width = max(300, canvas.winfo_width())
+        height = max(120, canvas.winfo_height())
+        gap, bar_w = 15, 36
+        available = width - 36
+        bar_w = min(bar_w, max(18, (available - gap * 6) // 7))
+        start_x = (width - (bar_w * 7 + gap * 6)) / 2
+        baseline = height - 28
+        max_h = height - 56
+        for index, day in enumerate(days):
+            hours = totals.get(day, 0) / 3600
+            bar_h = max(3, int(max_h * min(1, hours / max_hours)))
+            x = start_x + index * (bar_w + gap)
+            canvas.create_rectangle(x, baseline - bar_h, x + bar_w, baseline,
+                                    fill=self.accent if hours < self.goal_hours else "#48c98d", outline="")
+            canvas.create_text(x + bar_w / 2, baseline + 13, text=day.strftime("%a"),
+                               fill=self.muted, font=("Segoe UI", 8))
+            canvas.create_text(x + bar_w / 2, baseline - bar_h - 8, text=f"{hours:.1f}h",
+                               fill="#f7f1f4", font=("Segoe UI", 8))
+
     def show_history(self):
         """Focus sessions ki date, start/end time aur duration table me dikhata hai."""
         window = tk.Toplevel(self.root)
@@ -669,17 +894,19 @@ class PresenceStopwatch:
         window.configure(bg=self.bg)
         tk.Label(window, text="SESSION HISTORY", bg=self.bg, fg=self.accent,
                  font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=18, pady=(16, 8))
-        columns = ("date", "start", "end", "duration")
+        columns = ("date", "label", "start", "end", "duration")
         table = ttk.Treeview(window, columns=columns, show="headings", height=15)
-        for key, label, width in (("date", "Date", 140), ("start", "Start", 110),
-                                  ("end", "End", 110), ("duration", "Focus time", 160)):
+        for key, label, width in (("date", "Date", 110), ("label", "Session", 130),
+                                  ("start", "Start", 90), ("end", "End", 90),
+                                  ("duration", "Focus time", 130)):
             table.heading(key, text=label)
             table.column(key, width=width, anchor="center")
         table.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         for session in reversed(self.session_rows()[-1000:]):
             seconds = int(session.get("seconds", 0))
             duration = f"{seconds // 3600:02}:{(seconds % 3600) // 60:02}:{seconds % 60:02}"
-            table.insert("", "end", values=(session.get("date"), session.get("start"), session.get("end"), duration))
+            table.insert("", "end", values=(session.get("date"), session.get("label", "Focus"),
+                                             session.get("start"), session.get("end"), duration))
 
     def export_csv(self):
         """Session history ko CSV me save karta hai, jise Excel ya Sheets me khol sakte hain."""
@@ -691,7 +918,7 @@ class PresenceStopwatch:
             return
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as file:
-                writer = csv.DictWriter(file, fieldnames=("date", "start", "end", "seconds"))
+                writer = csv.DictWriter(file, fieldnames=("date", "label", "start", "end", "seconds"))
                 writer.writeheader()
                 writer.writerows(self.session_rows())
             messagebox.showinfo("Export complete", f"Session history exported to:\n{path}")
@@ -699,10 +926,10 @@ class PresenceStopwatch:
             messagebox.showerror("Export failed", str(exc))
 
     def open_settings(self):
-        """Daily goal, absence delay, break interval aur hourly beep set karne deta hai."""
+        """Goal, chime preview, session label, appearance, and data backup controls."""
         window = tk.Toplevel(self.root)
         window.title("FocusTime Settings")
-        window.geometry("460x410")
+        window.geometry("540x650")
         window.configure(bg=self.bg)
         window.resizable(False, False)
         tk.Label(window, text="FOCUS SETTINGS", bg=self.bg, fg=self.accent,
@@ -739,6 +966,38 @@ class PresenceStopwatch:
         tk.Checkbutton(form, text="Beep every active hour", variable=beep_var, bg=self.card,
                        fg="#f7f1f4", selectcolor="#25171e", activebackground=self.card,
                        activeforeground="#ffffff").grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        sound_var = tk.StringVar(value=next((name for name, sound in SOUND_CHOICES.items()
+                                             if sound == self.hourly_sound), "Gotham chime"))
+        tk.Label(form, text="Hourly sound", bg=self.card, fg="#f7f1f4",
+                 font=("Segoe UI", 9)).grid(row=4, column=0, sticky="w", pady=7)
+        sound_controls = tk.Frame(form, bg=self.card)
+        sound_controls.grid(row=4, column=1, sticky="e", padx=(10, 0))
+        sound_menu = ttk.Combobox(sound_controls, textvariable=sound_var,
+                                  values=tuple(SOUND_CHOICES), state="readonly", width=18)
+        sound_menu.pack(side="left", padx=(0, 6))
+        self.make_button(sound_controls, "▶ TEST", lambda: self.preview_hourly_sound(sound_var.get()),
+                         "#281a20", "#f7f1f4").pack(side="left")
+        theme_var = tk.StringVar(value=self.theme_name)
+        tk.Label(form, text="Appearance", bg=self.card, fg="#f7f1f4",
+                 font=("Segoe UI", 9)).grid(row=5, column=0, sticky="w", pady=7)
+        theme_menu = ttk.Combobox(form, textvariable=theme_var, values=tuple(THEMES),
+                                  state="readonly", width=19)
+        theme_menu.grid(row=5, column=1, sticky="e", padx=(10, 0))
+        tk.Label(form, text="Focus session label", bg=self.card, fg="#f7f1f4",
+                 font=("Segoe UI", 9)).grid(row=6, column=0, sticky="w", pady=7)
+        session_label_var = tk.StringVar(value=self.session_label)
+        tk.Entry(form, textvariable=session_label_var, bg="#25171e", fg="#ffffff",
+                 insertbackground="#ffffff", relief="flat", width=23).grid(row=6, column=1,
+                                                                            sticky="e", padx=(10, 0))
+
+        tk.Label(window, text="LOCAL DATA BACKUP", bg=self.bg, fg=self.orange,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=22, pady=(13, 5))
+        backup_row = tk.Frame(window, bg=self.bg)
+        backup_row.pack(fill="x", padx=18)
+        self.make_button(backup_row, "⇩  BACK UP DATA", self.backup_data,
+                         "#25171e", "#ff9aa3").pack(side="left", padx=4)
+        self.make_button(backup_row, "⇧  RESTORE DATA", self.restore_data,
+                         "#25171e", "#ff9aa3").pack(side="left", padx=4)
 
         def apply_settings():
             try:
@@ -752,6 +1011,9 @@ class PresenceStopwatch:
                 self.absence_seconds = min(15.0, max(1.0, float(delay_var.get())))
                 self.break_minutes = min(240, max(15, int(break_var.get())))
                 self.beep_enabled = beep_var.get()
+                self.hourly_sound = SOUND_CHOICES.get(sound_var.get(), "SystemAsterisk")
+                self.session_label = session_label_var.get().strip()[:32] or "Focus"
+                self.apply_theme(theme_var.get())
             except ValueError:
                 messagebox.showerror("Invalid setting", "Enter valid numbers for all settings.", parent=window)
                 return
@@ -759,6 +1021,37 @@ class PresenceStopwatch:
             window.destroy()
 
         self.make_button(window, "SAVE SETTINGS", apply_settings, self.accent, "#21090e").pack(pady=18)
+
+    def backup_data(self):
+        self.save_state()
+        path = filedialog.asksaveasfilename(title="Back up FocusTime data",
+                                            defaultextension=".json",
+                                            filetypes=[("FocusTime backup", "*.json")],
+                                            initialfile="focustime-backup.json")
+        if not path:
+            return
+        try:
+            Path(path).write_bytes(self.data_file.read_bytes())
+            messagebox.showinfo("Backup saved", "Your settings and focus history were backed up.")
+        except OSError as exc:
+            messagebox.showerror("Backup failed", str(exc))
+
+    def restore_data(self):
+        path = filedialog.askopenfilename(title="Restore FocusTime data",
+                                          filetypes=[("FocusTime backup", "*.json")])
+        if not path:
+            return
+        if not messagebox.askyesno("Restore backup", "Replace current settings and history with this backup?"):
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("sessions", []), list):
+                raise ValueError("This file is not a valid FocusTime backup.")
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.data_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            messagebox.showinfo("Backup restored", "Restart FocusTime to load the restored progress.")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            messagebox.showerror("Restore failed", str(exc))
 
     def reset(self):
         # Reset se aaj ka timer aur aaj ki sessions history clear hoti hai; pehle user se confirm karte hain.
@@ -770,6 +1063,7 @@ class PresenceStopwatch:
                 self.session_wall_start = datetime.now()
             self.elapsed = 0.0
             self.last_beep_hour = 0
+            self.goal_celebrated_date = ""
             self.continuous_elapsed = 0.0
             self.break_notified = False
             self.all_sessions = [session for session in self.all_sessions if session.get("date") != self.day_key]

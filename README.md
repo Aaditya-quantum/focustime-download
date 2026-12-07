@@ -20,9 +20,12 @@ python presence_stopwatch.py
 ## Features
 
 - Presence-based timer with saved daily totals
-- Hour/minute daily goal, hourly chime, and break reminder
+- Hour/minute daily goal, four previewable hourly chimes, and break reminder
 - Camera selection, manual pause/resume, and configurable absence delay
-- Mini timer, session history, CSV export, and F6–F9 shortcuts
+- Weekly progress chart, monthly goal calendar, goal-complete toast, labeled sessions, and CSV export
+- Gotham, Crimson, Nightfall, and Emerald accent themes; local data backup/restore
+- Camera setup guide and an update-available button when a newer release exists
+- Mini timer, session history, and F6–F9 shortcuts
 
 ## License and attribution
 

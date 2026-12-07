@@ -9,23 +9,12 @@ canvas = Image.new("RGBA", (SIZE, SIZE), (11, 10, 13, 255))
 draw = ImageDraw.Draw(canvas)
 draw.ellipse((34, 183, 222, 232), fill=(0, 0, 0, 110))
 
-# A rounded crimson tile echoes the angled FocusTime mark used on the website.
-tile = Image.new("RGBA", (150, 150), (0, 0, 0, 0))
-mask = Image.new("L", tile.size, 0)
-ImageDraw.Draw(mask).rounded_rectangle((8, 8, 142, 142), radius=35, fill=255)
-pixels = tile.load()
-for y in range(tile.height):
-    for x in range(tile.width):
-        blend = y / (tile.height - 1)
-        pixels[x, y] = (255, int(64 + 42 * blend), int(83 + 12 * blend), 255)
-tile.putalpha(mask)
-tile = tile.rotate(-12, resample=Image.Resampling.BICUBIC, expand=False)
-canvas.alpha_composite(tile, (53, 43))
-
-# A darker lower facet adds a small 3D highlight without adding image dependencies.
-mark = ImageDraw.Draw(canvas)
-mark.polygon(((82, 144), (193, 119), (183, 171), (98, 196)), fill=(177, 24, 47, 230))
-mark.polygon(((104, 87), (159, 75), (168, 91), (113, 105)), fill=(255, 190, 194, 235))
+# Gotham signal rings frame the FocusTime F, shared with the desktop and website logo.
+draw.ellipse((38, 38, 218, 218), fill=(23, 20, 26), outline=(86, 48, 58), width=9)
+draw.ellipse((55, 55, 201, 201), fill=(37, 18, 24), outline=(255, 64, 83), width=8)
+draw.polygon(((91, 82), (172, 82), (172, 104), (117, 104), (117, 124),
+              (161, 124), (161, 146), (117, 146), (117, 179), (91, 179)),
+             fill=(255, 190, 194))
 
 canvas.save("FocusTime.png")
 canvas.save("FocusTime.ico", format="ICO", sizes=((16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)))
