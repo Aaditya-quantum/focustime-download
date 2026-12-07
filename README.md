@@ -8,7 +8,7 @@ FocusTime counts active time while its camera detects you. The timer pauses when
 2. Click **Download for Windows** and open `FocusTime-Setup.exe`.
 3. Follow the installer, then launch FocusTime from the desktop shortcut.
 
-The first launch may download the YOLO model if it is not already available. An internet connection is needed for that first download.
+The Windows installer includes the YOLO person-detection model, so the first launch does not need to download model weights.
 
 ## Run from source
 

@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import sys
 import time
 import tkinter as tk
 import threading
@@ -20,6 +21,18 @@ try:
     from pygrabber.dshow_graph import FilterGraph
 except ImportError:
     FilterGraph = None
+
+
+def person_model_path():
+    """Installer ke saath bundled YOLO weights dhoondhta hai; source run me local file dekhta hai."""
+    if getattr(sys, "frozen", False):
+        # PyInstaller onedir model ko bundle directory ke andar rakhta hai.
+        bundled = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "yolo11n.pt"
+        if bundled.is_file():
+            return str(bundled)
+    # Developer source tree me weights file ho toh use karein; warna Ultralytics auto-download karega.
+    local_model = Path(__file__).with_name("yolo11n.pt")
+    return str(local_model) if local_model.is_file() else "yolo11n.pt"
 
 
 class PresenceStopwatch:
@@ -337,7 +350,7 @@ class PresenceStopwatch:
         device_index = self.selected_camera_index()
         self.start_button.config(state="disabled")
         self.status.config(text="●  LOADING PERSON DETECTOR… THE WINDOW WILL STAY RESPONSIVE", fg=self.orange)
-        self.preview.config(text="Loading person detector. First launch may need internet.")
+        self.preview.config(text="Starting the included person detector.")
         self.stop_event.clear()
         # YOLO ka first-run download/load heavy hota hai; ise Tkinter UI thread par nahi chalate.
         threading.Thread(target=self.prepare_camera, args=(device_index, generation), daemon=True).start()
@@ -346,7 +359,7 @@ class PresenceStopwatch:
         """Background worker me detector aur webcam taiyar karke result UI thread ko bhejta hai."""
         camera = None
         try:
-            model = self.model if self.model is not None else YOLO("yolo11n.pt")
+            model = self.model if self.model is not None else YOLO(person_model_path())
             # Windows par alag camera drivers alag backends maang sakte hain; pehle DirectShow, phir MSMF try hota hai.
             camera = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
             if not camera.isOpened():
