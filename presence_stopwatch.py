@@ -42,13 +42,20 @@ class PresenceStopwatch:
         root.title("FocusTime | Presence Stopwatch")
         root.geometry("1160x820")
         root.minsize(900, 700)
-        root.configure(bg="#080d1a")
-        self.bg = "#080d1a"
-        self.card = "#111a2d"
-        self.muted = "#91a0b8"
-        self.accent = "#53f0d0"
-        self.blue = "#4287ff"
-        self.orange = "#ff9d42"
+        # Packaged icon website ke red-black logo ko title bar aur taskbar par dikhata hai.
+        app_icon = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "FocusTime.ico"
+        if app_icon.is_file():
+            try:
+                root.iconbitmap(default=str(app_icon))
+            except tk.TclError:
+                pass
+        # Website ki red-black identity ko desktop app ke panels aur controls me bhi use karte hain.
+        root.configure(bg="#0b0a0d")
+        self.bg = "#0b0a0d"
+        self.card = "#17141a"
+        self.muted = "#b0a7ae"
+        self.accent = "#ff4053"
+        self.orange = "#ff8765"
         # Camera/model pehli baar Start dabane par load honge; app khulte hi system slow nahi hoga.
         self.model = None
         self.camera = None
@@ -95,23 +102,27 @@ class PresenceStopwatch:
         brand.pack(side="left")
         logo = tk.Canvas(brand, width=48, height=48, bg=self.bg, highlightthickness=0)
         logo.pack(side="left", padx=(0, 12))
-        logo.create_oval(3, 3, 45, 45, fill="#182b49", outline=self.blue, width=2)
-        logo.create_oval(13, 13, 35, 35, fill=self.accent, outline="")
-        logo.create_oval(20, 20, 28, 28, fill="#10172a", outline="")
+        # Website ke tilted red mark ko simple canvas shapes se draw karte hain; extra image file bundle nahi hoti.
+        logo.create_polygon(9, 10, 34, 4, 44, 29, 20, 43, fill="#611a27", outline=self.accent, width=2)
+        logo.create_polygon(12, 12, 33, 7, 39, 23, 18, 30, fill="#ff4053", outline="")
+        logo.create_polygon(18, 30, 39, 23, 43, 31, 20, 43, fill="#bd1d36", outline="")
         title_box = tk.Frame(brand, bg=self.bg)
         title_box.pack(side="left")
-        tk.Label(title_box, text="FOCUSTIME  /  SMART TRACKER", bg=self.bg, fg=self.accent,
+        tk.Label(title_box, text="FOCUSTIME  /  FOCUS TRACKER", bg=self.bg, fg=self.accent,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        tk.Label(title_box, text="Presence Stopwatch", bg=self.bg, fg="#f5f7ff",
-                 font=("Segoe UI", 23, "bold")).pack(anchor="w", pady=(2, 0))
-        tk.Label(header, text="MADE BY AADITYA SHRIWASH", bg="#152640", fg="#ffd08a",
+        self.brand_title = tk.Label(title_box, text="Presence Stopwatch", bg=self.bg, fg="#f7f7fb",
+                                    font=("Segoe UI", 23, "bold"))
+        self.brand_title.pack(anchor="w", pady=(2, 0))
+        tk.Label(header, text="MADE BY AADITYA SHRIWASH", bg="#251218", fg="#ffb1b6",
                  font=("Segoe UI", 9, "bold"), padx=14, pady=9).pack(side="right", pady=8)
+        # App open hote hi heading par ek chhota red glow pulse brand ko zinda feel deta hai.
+        self.animate_brand_text()
 
         # Timer card ke peeche dark frame dene se halka 3D/shadow effect milta hai.
-        timer_shadow = tk.Frame(root, bg="#050813")
+        timer_shadow = tk.Frame(root, bg="#050407")
         timer_shadow.pack(fill="x", padx=32, pady=(0, 16))
         timer_card = tk.Frame(timer_shadow, bg=self.card, padx=24, pady=15,
-                              highlightbackground="#283858", highlightthickness=1)
+                              highlightbackground="#3a242c", highlightthickness=1)
         timer_card.pack(fill="x", padx=(0, 3), pady=(0, 3))
         accent_line = tk.Frame(timer_card, bg=self.orange, height=3)
         accent_line.pack(fill="x", pady=(0, 13))
@@ -127,41 +138,41 @@ class PresenceStopwatch:
         self.status = tk.Label(left_info, text="●  CAMERA OFF · TIMER PAUSED", bg=self.card, fg=self.muted,
                                font=("Segoe UI", 10, "bold"))
         self.status.pack(anchor="w")
-        right_info = tk.Frame(info, bg="#17233a", padx=16, pady=12,
-                              highlightbackground="#33476c", highlightthickness=1)
+        right_info = tk.Frame(info, bg="#25171e", padx=16, pady=12,
+                              highlightbackground="#56303a", highlightthickness=1)
         right_info.pack(side="right", padx=8)
-        tk.Label(right_info, text="PRESENCE TRACKING", bg="#17233a", fg=self.orange,
+        tk.Label(right_info, text="PRESENCE TRACKING", bg="#25171e", fg=self.orange,
                  font=("Segoe UI", 9, "bold")).pack(anchor="e")
-        tk.Label(right_info, text="Camera-based timer", bg="#17233a", fg="#eef3ff",
+        tk.Label(right_info, text="Camera-based timer", bg="#25171e", fg="#f7f1f4",
                  font=("Segoe UI", 11, "bold")).pack(anchor="e", pady=(5, 0))
-        self.goal_label = tk.Label(right_info, text="Daily goal: 0%", bg="#17233a", fg=self.accent,
+        self.goal_label = tk.Label(right_info, text="Daily goal: 0%", bg="#25171e", fg=self.accent,
                                    font=("Segoe UI", 9, "bold"))
         self.goal_label.pack(anchor="e", pady=(10, 2))
         style = ttk.Style(root)
         style.theme_use("clam")
-        style.configure("Focus.Horizontal.TProgressbar", troughcolor="#263650",
-                        background=self.accent, bordercolor="#263650", lightcolor=self.accent,
+        style.configure("Focus.Horizontal.TProgressbar", troughcolor="#3a252d",
+                        background=self.accent, bordercolor="#3a252d", lightcolor=self.accent,
                         darkcolor=self.accent)
         self.goal_progress = ttk.Progressbar(right_info, style="Focus.Horizontal.TProgressbar",
                                              length=190, maximum=100, mode="determinate")
         self.goal_progress.pack(anchor="e")
 
         # Camera preview ko alag card me rakhte hain, taaki live feed interface ka main focus rahe.
-        preview_shadow = tk.Frame(root, bg="#050813")
+        preview_shadow = tk.Frame(root, bg="#050407")
         preview_shadow.pack(fill="both", expand=True, padx=32, pady=(0, 15))
         preview_card = tk.Frame(preview_shadow, bg=self.card, padx=11, pady=11,
-                                highlightbackground="#283858", highlightthickness=1)
+                                highlightbackground="#3a242c", highlightthickness=1)
         preview_card.pack(fill="both", expand=True, padx=(0, 3), pady=(0, 3))
         top = tk.Frame(preview_card, bg=self.card)
         top.pack(fill="x", padx=8, pady=(2, 10))
-        tk.Label(top, text="◉  LIVE CAMERA", bg=self.card, fg="#e8edf7",
+        tk.Label(top, text="◉  LIVE CAMERA", bg=self.card, fg="#f7f1f4",
                  font=("Segoe UI", 10, "bold")).pack(side="left")
         tk.Label(top, text="●  PRIVATE ON-DEVICE PROCESSING", bg=self.card, fg=self.accent,
                  font=("Segoe UI", 8, "bold")).pack(side="right")
-        preview_shell = tk.Frame(preview_card, bg="#293754", padx=2, pady=2)
+        preview_shell = tk.Frame(preview_card, bg="#63303b", padx=2, pady=2)
         preview_shell.pack(fill="both", expand=True)
         self.preview = tk.Label(preview_shell, text="\n\n✦\n\nCamera preview will appear here\n\nPress Start camera when you’re ready",
-                                bg="#090f1e", fg=self.muted, font=("Segoe UI", 13),
+                                bg="#100d12", fg=self.muted, font=("Segoe UI", 13),
                                 justify="center", height=8)
         self.preview.pack(fill="both", expand=True)
 
@@ -173,26 +184,26 @@ class PresenceStopwatch:
         self.scan_cameras()
         self.camera_var = tk.StringVar(value=self.camera_sources[0][0])
         self.camera_menu = tk.OptionMenu(controls, self.camera_var, *[name for name, _ in self.camera_sources])
-        self.camera_menu.config(bg="#19243a", fg="#eef3ff", activebackground="#283958",
+        self.camera_menu.config(bg="#25171e", fg="#f7f1f4", activebackground="#63303b",
                                 activeforeground="#ffffff", relief="flat", bd=0,
-                                highlightthickness=1, highlightbackground="#34496d",
+                                highlightthickness=1, highlightbackground="#56303a",
                                 font=("Segoe UI", 9, "bold"), width=25, padx=5, pady=7, cursor="hand2")
-        self.camera_menu["menu"].config(bg="#19243a", fg="#eef3ff", activebackground="#455f8c")
+        self.camera_menu["menu"].config(bg="#25171e", fg="#f7f1f4", activebackground="#63303b")
         self.camera_menu.pack(side="left", padx=(0, 10))
-        self.make_button(controls, "↻", self.scan_cameras, "#202b40", "#eef3ff").pack(side="left", padx=(0, 8))
-        self.start_button = self.make_button(controls, "▶  START", self.start, self.accent, "#07130f")
+        self.make_button(controls, "↻", self.scan_cameras, "#281a20", "#f7f1f4").pack(side="left", padx=(0, 8))
+        self.start_button = self.make_button(controls, "▶  START", self.start, self.accent, "#21090e")
         self.start_button.pack(side="left", padx=(0, 7))
-        self.pause_button = self.make_button(controls, "Ⅱ  PAUSE", self.toggle_pause, "#202b40", "#eef3ff")
+        self.pause_button = self.make_button(controls, "Ⅱ  PAUSE", self.toggle_pause, "#281a20", "#f7f1f4")
         self.pause_button.pack(side="left", padx=7)
-        self.make_button(controls, "■  STOP", self.stop, "#202b40", "#eef3ff").pack(side="left", padx=7)
-        self.make_button(controls, "↻  RESET", self.reset, "#3b2a20", "#ffd08a").pack(side="left", padx=7)
+        self.make_button(controls, "■  STOP", self.stop, "#281a20", "#f7f1f4").pack(side="left", padx=7)
+        self.make_button(controls, "↻  RESET", self.reset, "#352019", "#ffb18d").pack(side="left", padx=7)
 
         tools_row = tk.Frame(root, bg=self.bg)
         tools_row.pack(fill="x", padx=32, pady=(0, 5))
-        self.make_button(tools_row, "▣  MINI TIMER", self.toggle_mini, "#162c48", "#87c7ff").pack(side="left", padx=(0, 8))
-        self.make_button(tools_row, "▤  HISTORY", self.show_history, "#162c48", "#87c7ff").pack(side="left", padx=8)
-        self.make_button(tools_row, "⇩  EXPORT CSV", self.export_csv, "#162c48", "#87c7ff").pack(side="left", padx=8)
-        self.make_button(tools_row, "⚙  SETTINGS", self.open_settings, "#3b2a20", "#ffd08a").pack(side="right")
+        self.make_button(tools_row, "▣  MINI TIMER", self.toggle_mini, "#25171e", "#ff9aa3").pack(side="left", padx=(0, 8))
+        self.make_button(tools_row, "▤  HISTORY", self.show_history, "#25171e", "#ff9aa3").pack(side="left", padx=8)
+        self.make_button(tools_row, "⇩  EXPORT CSV", self.export_csv, "#25171e", "#ff9aa3").pack(side="left", padx=8)
+        self.make_button(tools_row, "⚙  SETTINGS", self.open_settings, "#352019", "#ffb18d").pack(side="right")
         tk.Label(root, text="F6 pause/resume  ·  F7 stop  ·  F8 reset  ·  F9 mini timer  ·  Beep every active hour",
                  bg=self.bg, fg=self.muted, font=("Segoe UI", 9)).pack(anchor="w", padx=36, pady=(0, 10))
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -201,6 +212,19 @@ class PresenceStopwatch:
         self.root.bind_all("<F8>", lambda _event: self.reset())
         self.root.bind_all("<F9>", lambda _event: self.toggle_mini())
         self.tick_clock()
+
+    def animate_brand_text(self):
+        # Sirf app ke opening par ek short pulse chalta hai; ongoing animation CPU nahi leti.
+        colors = ("#ff4053", "#ff7180", "#ffc0c5", "#f7f7fb")
+
+        def pulse(step=0):
+            if step >= len(colors) * 2:
+                self.brand_title.config(fg="#f7f7fb")
+                return
+            self.brand_title.config(fg=colors[step % len(colors)])
+            self.root.after(150, lambda: pulse(step + 1))
+
+        self.root.after(180, pulse)
 
     def load_state(self):
         """Pichhle runs ka timer/goal locally restore karta hai, taaki restart par progress na mite."""
@@ -285,7 +309,7 @@ class PresenceStopwatch:
                          activebackground=background, activeforeground=foreground,
                          relief="raised", bd=1, padx=18, pady=12,
                          font=("Segoe UI", 9, "bold"), cursor="hand2",
-                         highlightthickness=1, highlightbackground="#34496d")
+                         highlightthickness=1, highlightbackground="#56303a")
         button.bind("<Enter>", lambda _event: button.config(relief="raised", bd=2))
         button.bind("<Leave>", lambda _event: button.config(relief="raised", bd=1))
         return button
@@ -330,7 +354,7 @@ class PresenceStopwatch:
                 messagebox.showerror("Could not open Settings", str(exc), parent=window)
 
         self.make_button(buttons, "Open Camera Settings", open_camera_settings,
-                         "#202b40", "#eef3ff").pack(side="left", padx=4)
+                         "#281a20", "#f7f1f4").pack(side="left", padx=4)
 
         def continue_starting():
             self.camera_notice_shown = True
@@ -338,7 +362,7 @@ class PresenceStopwatch:
             self.begin_start()
 
         self.make_button(buttons, "Continue", continue_starting,
-                         self.accent, "#07130f").pack(side="right", padx=4)
+                         self.accent, "#21090e").pack(side="right", padx=4)
 
     def begin_start(self):
         """Model aur webcam ko worker thread me kholta hai, taaki window hang na ho."""
@@ -614,8 +638,8 @@ class PresenceStopwatch:
         self.mini_status.pack(pady=2)
         row = tk.Frame(mini, bg=self.bg)
         row.pack(pady=8)
-        self.make_button(row, "PAUSE / RESUME", self.toggle_pause, "#202b40", "#eef3ff").pack(side="left", padx=4)
-        self.make_button(row, "FULL APP", self.show_main_window, self.accent, "#07130f").pack(side="left", padx=4)
+        self.make_button(row, "PAUSE / RESUME", self.toggle_pause, "#281a20", "#f7f1f4").pack(side="left", padx=4)
+        self.make_button(row, "FULL APP", self.show_main_window, self.accent, "#21090e").pack(side="left", padx=4)
         self.root.withdraw()
 
     def show_main_window(self):
@@ -689,16 +713,16 @@ class PresenceStopwatch:
         goal_minutes_var = tk.StringVar(value=str(round((self.goal_hours % 1) * 60)))
         delay_var = tk.StringVar(value=str(self.absence_seconds))
         break_var = tk.StringVar(value=str(self.break_minutes))
-        tk.Label(form, text="Daily goal", bg=self.card, fg="#e8edf7",
+        tk.Label(form, text="Daily goal", bg=self.card, fg="#f7f1f4",
                  font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w", pady=8)
         goal_controls = tk.Frame(form, bg=self.card)
         goal_controls.grid(row=0, column=1, sticky="e", padx=(16, 0))
         tk.Spinbox(goal_controls, from_=0, to=24, textvariable=goal_hours_var,
-                   width=4, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                   width=4, bg="#25171e", fg="#ffffff", buttonbackground="#63303b",
                    relief="flat", font=("Segoe UI", 10)).pack(side="left")
         tk.Label(goal_controls, text="hr", bg=self.card, fg=self.muted).pack(side="left", padx=(3, 8))
         tk.Spinbox(goal_controls, from_=0, to=59, textvariable=goal_minutes_var,
-                   width=4, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                   width=4, bg="#25171e", fg="#ffffff", buttonbackground="#63303b",
                    relief="flat", font=("Segoe UI", 10)).pack(side="left")
         tk.Label(goal_controls, text="min", bg=self.card, fg=self.muted).pack(side="left", padx=(3, 0))
         fields = (
@@ -706,14 +730,14 @@ class PresenceStopwatch:
             ("Break reminder (minutes)", break_var, 15, 240, 15),
         )
         for row, (label, variable, low, high, increment) in enumerate(fields, start=1):
-            tk.Label(form, text=label, bg=self.card, fg="#e8edf7",
+            tk.Label(form, text=label, bg=self.card, fg="#f7f1f4",
                      font=("Segoe UI", 9)).grid(row=row, column=0, sticky="w", pady=8)
             tk.Spinbox(form, from_=low, to=high, increment=increment, textvariable=variable,
-                       width=8, bg="#19243a", fg="#ffffff", buttonbackground="#283958",
+                       width=8, bg="#25171e", fg="#ffffff", buttonbackground="#63303b",
                        relief="flat", font=("Segoe UI", 10)).grid(row=row, column=1, sticky="e", padx=(16, 0))
         beep_var = tk.BooleanVar(value=self.beep_enabled)
         tk.Checkbutton(form, text="Beep every active hour", variable=beep_var, bg=self.card,
-                       fg="#e8edf7", selectcolor="#19243a", activebackground=self.card,
+                       fg="#f7f1f4", selectcolor="#25171e", activebackground=self.card,
                        activeforeground="#ffffff").grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 4))
 
         def apply_settings():
@@ -734,7 +758,7 @@ class PresenceStopwatch:
             self.save_state()
             window.destroy()
 
-        self.make_button(window, "SAVE SETTINGS", apply_settings, self.accent, "#07130f").pack(pady=18)
+        self.make_button(window, "SAVE SETTINGS", apply_settings, self.accent, "#21090e").pack(pady=18)
 
     def reset(self):
         # Reset se aaj ka timer aur aaj ki sessions history clear hoti hai; pehle user se confirm karte hain.

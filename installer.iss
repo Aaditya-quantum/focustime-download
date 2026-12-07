@@ -1,5 +1,5 @@
 #define AppName "FocusTime"
-#define AppVersion "1.0.2"
+#define AppVersion "1.1.0"
 #define AppPublisher "Aaditya Shriwash"
 #define AppExeName "FocusTime.exe"
 
@@ -17,6 +17,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64
 WizardStyle=modern
+SetupIconFile=FocusTime.ico
 
 [Files]
 Source: "dist\FocusTime\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs

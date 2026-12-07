@@ -3,4 +3,6 @@ __pycache__/
 build/
 dist/
 *.spec
+FocusTime.ico
+FocusTime.png
 .venv/
